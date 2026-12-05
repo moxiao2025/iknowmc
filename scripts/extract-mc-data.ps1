@@ -16,6 +16,9 @@
       - 唱片：jar 内 data/minecraft/jukebox_song/*.json
       - 中文名：资源索引对应的 assets/objects 中的 lang/zh_cn.json
       - 英文名：jar 内 assets/minecraft/lang/en_us.json
+      - 图标：解析物品/方块模型引用的贴图，按内容哈希去重后输出到 images/mcdata/
+      - 分类：方块物品只保留在方块类，生物只保留在生物类；方块/物品附带原版创造模式分组
+      - 分组映射：scripts/creative-groups.json（由 extract-creative-groups.py 从 CreativeModeTabs 生成）
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\extract-mc-data.ps1
@@ -34,8 +37,32 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
+$drawingAvailable = $true
+try { Add-Type -AssemblyName System.Drawing } catch { $drawingAvailable = $false }
+
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
     $OutDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'js\mcdata'
+}
+$IconDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'images\mcdata'
+$GroupMapPath = Join-Path $PSScriptRoot 'creative-groups.json'
+
+# 创造模式物品栏分组（由 extract-creative-groups.py 生成，可选）
+$groupMap = @{}
+$groupOrder = @()
+if (Test-Path -LiteralPath $GroupMapPath) {
+    try {
+        $groupJson = Get-Content -LiteralPath $GroupMapPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($group in $groupJson.groups) { $groupOrder += [string]$group.title }
+        foreach ($prop in $groupJson.items.PSObject.Properties) { $groupMap[$prop.Name] = [string]$prop.Value }
+    }
+    catch {
+        Write-Warning "读取 $GroupMapPath 失败，将不生成创造模式分组字段：$($_.Exception.Message)"
+        $groupMap = @{}
+        $groupOrder = @()
+    }
+}
+else {
+    Write-Warning "未找到 $GroupMapPath，将不生成创造模式分组字段。"
 }
 
 $versionDir = Join-Path $McDir ('versions\' + $Version)
@@ -140,6 +167,258 @@ try {
         }
     }
 
+    # ---------- 图标：从模型文件解析代表贴图并复制到 images/mcdata ----------
+    New-Item -ItemType Directory -Force -Path $IconDir | Out-Null
+
+    $modelTextureCache = @{}
+    $iconFileCache = @{}
+    $iconHashSeen = @{}
+
+    function Get-ModelTextureMap {
+        param([string]$ModelId, [int]$Depth = 0)
+
+        if ([string]::IsNullOrWhiteSpace($ModelId) -or $Depth -gt 12) { return @{} }
+        if ($modelTextureCache.ContainsKey($ModelId)) { return $modelTextureCache[$ModelId] }
+
+        $map = @{}
+        $namespace = 'minecraft'
+        $path = $ModelId
+        $colon = $ModelId.IndexOf(':')
+        if ($colon -ge 0) {
+            $namespace = $ModelId.Substring(0, $colon)
+            $path = $ModelId.Substring($colon + 1)
+        }
+
+        $modelText = Read-ZipText ("assets/$namespace/models/$path.json")
+        if (-not [string]::IsNullOrWhiteSpace($modelText)) {
+            try {
+                $modelJson = $modelText | ConvertFrom-Json
+                $parent = [string]$modelJson.parent
+                if (-not [string]::IsNullOrWhiteSpace($parent)) {
+                    $parentMap = Get-ModelTextureMap $parent ($Depth + 1)
+                    foreach ($key in $parentMap.Keys) { $map[$key] = $parentMap[$key] }
+                }
+                if ($null -ne $modelJson.textures) {
+                    foreach ($prop in $modelJson.textures.PSObject.Properties) {
+                        $value = $prop.Value
+                        # 1.21.9+ 的贴图值可能是 { "sprite": "minecraft:block/glass" } 形式
+                        if ($null -ne $value -and $value -is [System.Management.Automation.PSCustomObject]) {
+                            $value = [string]$value.sprite
+                        }
+                        $value = [string]$value
+                        if (-not [string]::IsNullOrWhiteSpace($value) -and -not $value.StartsWith('#')) {
+                            $map[$prop.Name] = $value
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        $modelTextureCache[$ModelId] = $map
+        return $map
+    }
+
+    # 在物品定义 / 方块状态 JSON 中递归找第一个模型引用
+    function Find-ModelReference {
+        param($Node)
+
+        if ($null -eq $Node) { return $null }
+        if ($Node -is [string]) {
+            if ($Node -match '^(?:minecraft:)?(?:block|item)/[a-z0-9_./-]+$') { return $Node }
+            return $null
+        }
+        if ($Node -is [System.Management.Automation.PSCustomObject]) {
+            foreach ($prop in $Node.PSObject.Properties) {
+                $found = Find-ModelReference $prop.Value
+                if ($found) { return $found }
+            }
+        }
+        elseif ($Node -is [System.Array]) {
+            foreach ($child in $Node) {
+                $found = Find-ModelReference $child
+                if ($found) { return $found }
+            }
+        }
+        return $null
+    }
+
+    function Pick-ModelTexture {
+        param([hashtable]$Map, [bool]$PreferLayer)
+
+        if ($Map.Count -eq 0) { return $null }
+        $order = @('all', 'side', 'top', 'front', 'texture', 'cross', 'end', 'bottom', 'particle')
+        if ($PreferLayer) { $order = @('layer0') + $order }
+        foreach ($key in $order) {
+            if ($Map.ContainsKey($key)) { return [string]$Map[$key] }
+        }
+        foreach ($key in $Map.Keys) {
+            $value = [string]$Map[$key]
+            if (-not [string]::IsNullOrWhiteSpace($value) -and -not $value.StartsWith('#')) { return $value }
+        }
+        return $null
+    }
+
+    # 动画贴图是纵向多帧，取第一帧，避免在页面上被压扁
+    function Get-FirstFrameBytes {
+        param([string]$EntryPath, [int]$FrameHeight)
+
+        if (-not $drawingAvailable) { return $null }
+        try {
+            $entry = $zip.GetEntry($EntryPath)
+            if ($null -eq $entry) { return $null }
+            $stream = $entry.Open()
+            $image = [System.Drawing.Image]::FromStream($stream)
+            try {
+                $frameH = if ($FrameHeight -gt 0) { $FrameHeight } else { $image.Width }
+                if ($frameH -le 0 -or $frameH -ge $image.Height) { return $null }
+
+                $rect = New-Object System.Drawing.Rectangle(0, 0, $image.Width, $frameH)
+                $bitmap = New-Object System.Drawing.Bitmap($image.Width, $frameH)
+                try {
+                    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+                    try {
+                        $graphics.DrawImage($image, $rect, $rect, [System.Drawing.GraphicsUnit]::Pixel)
+                    }
+                    finally { $graphics.Dispose() }
+
+                    $out = New-Object System.IO.MemoryStream
+                    try {
+                        $bitmap.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
+                        return $out.ToArray()
+                    }
+                    finally { $out.Dispose() }
+                }
+                finally { $bitmap.Dispose() }
+            }
+            finally {
+                $image.Dispose()
+                $stream.Dispose()
+            }
+        }
+        catch { return $null }
+    }
+
+    function Copy-ModelTexture {
+        param([string]$TextureId)
+
+        if ([string]::IsNullOrWhiteSpace($TextureId) -or $TextureId.StartsWith('#')) { return $null }
+        if ($iconFileCache.ContainsKey($TextureId)) { return $iconFileCache[$TextureId] }
+
+        $namespace = 'minecraft'
+        $path = $TextureId
+        $colon = $TextureId.IndexOf(':')
+        if ($colon -ge 0) {
+            $namespace = $TextureId.Substring(0, $colon)
+            $path = $TextureId.Substring($colon + 1)
+        }
+
+        $entryPath = "assets/$namespace/textures/$path.png"
+        $entry = $zip.GetEntry($entryPath)
+        if ($null -eq $entry) {
+            $iconFileCache[$TextureId] = $null
+            return $null
+        }
+
+        $bytes = $null
+        $metaText = Read-ZipText ($entryPath + '.mcmeta')
+        if (-not [string]::IsNullOrWhiteSpace($metaText)) {
+            try {
+                $meta = $metaText | ConvertFrom-Json
+                if ($null -ne $meta.animation) {
+                    $frameHeight = 0
+                    if ($null -ne $meta.animation.frameHeight) { $frameHeight = [int]$meta.animation.frameHeight }
+                    $bytes = Get-FirstFrameBytes $entryPath $frameHeight
+                }
+            }
+            catch { }
+        }
+
+        if ($null -eq $bytes) {
+            $stream = $entry.Open()
+            $memory = New-Object System.IO.MemoryStream
+            try {
+                $stream.CopyTo($memory)
+                $bytes = $memory.ToArray()
+            }
+            finally {
+                $memory.Dispose()
+                $stream.Dispose()
+            }
+        }
+
+        $sha1 = [System.Security.Cryptography.SHA1]::Create()
+        try {
+            $hashBytes = $sha1.ComputeHash($bytes)
+            $hash = -join ($hashBytes | ForEach-Object { $_.ToString('x2') })
+        }
+        finally { $sha1.Dispose() }
+
+        if (-not $iconHashSeen.ContainsKey($hash)) {
+            [System.IO.File]::WriteAllBytes((Join-Path $IconDir ($hash + '.png')), $bytes)
+            $iconHashSeen[$hash] = 'images/mcdata/' + $hash + '.png'
+        }
+
+        $iconFileCache[$TextureId] = $iconHashSeen[$hash]
+        return $iconHashSeen[$hash]
+    }
+
+    function Get-IconFromModel {
+        param([string]$ModelId)
+        $map = Get-ModelTextureMap $ModelId 0
+        $texture = Pick-ModelTexture $map $false
+        if ($texture) { return Copy-ModelTexture $texture }
+        return $null
+    }
+
+    function Resolve-McIcon {
+        param([string]$Id, [bool]$IsBlock)
+
+        # 1. 与物品 id 同名的 item 贴图
+        $icon = Copy-ModelTexture ('minecraft:item/' + $Id)
+        if ($icon) { return $icon }
+
+        # 2. 物品定义里的模型（方块物品也能通过这里拿到 inventory 模型）
+        $itemDef = Read-ZipText ("assets/minecraft/items/$Id.json")
+        if (-not [string]::IsNullOrWhiteSpace($itemDef)) {
+            try {
+                $modelRef = Find-ModelReference ($itemDef | ConvertFrom-Json)
+                if ($modelRef) {
+                    $icon = Get-IconFromModel $modelRef
+                    if ($icon) { return $icon }
+                }
+            }
+            catch { }
+        }
+
+        if (-not $IsBlock) { return $null }
+
+        # 3. 直接按 block/<id> 找模型
+        $icon = Get-IconFromModel ('minecraft:block/' + $Id)
+        if ($icon) { return $icon }
+
+        # 4. 从方块状态里找第一个模型
+        $blockstate = Read-ZipText ("assets/minecraft/blockstates/$Id.json")
+        if (-not [string]::IsNullOrWhiteSpace($blockstate)) {
+            try {
+                $modelRef = Find-ModelReference ($blockstate | ConvertFrom-Json)
+                if ($modelRef) {
+                    $icon = Get-IconFromModel $modelRef
+                    if ($icon) { return $icon }
+                }
+            }
+            catch { }
+        }
+
+        # 5. 流体等没有模型，尝试常见贴图后缀
+        foreach ($suffix in @('', '_still', '_top', '_side', '_front')) {
+            $icon = Copy-ModelTexture ('minecraft:block/' + $Id + $suffix)
+            if ($icon) { return $icon }
+        }
+
+        return $null
+    }
+
     # ---------- 方块 ----------
     $blockIds = New-Object 'System.Collections.Generic.List[string]'
     foreach ($name in $entryNames) {
@@ -150,6 +429,7 @@ try {
     $blockIds = @($blockIds | Sort-Object -Unique)
     $blockSet = New-Object 'System.Collections.Generic.HashSet[string]'
     $blockData = New-Object 'System.Collections.Generic.List[object]'
+    $blockIconCount = 0
     foreach ($id in $blockIds) {
         [void]$blockSet.Add($id)
         $enName = Get-LocalizedName $en @("block.minecraft.$id") (Get-PrettyId $id)
@@ -162,7 +442,14 @@ try {
             if ($baseEn -ne '') { $enName = $baseEn + ' (Wall)' }
             if ($baseZh -ne '') { $zhName = $baseZh + '（墙）' }
         }
-        $blockData.Add([ordered]@{ id = $id; name = $zhName; en = $enName })
+        $entry = [ordered]@{ id = $id; name = $zhName; en = $enName }
+        if ($groupMap.ContainsKey($id)) { $entry['group'] = $groupMap[$id] }
+        $icon = Resolve-McIcon $id $true
+        if ($icon) {
+            $entry['icon'] = $icon
+            $blockIconCount++
+        }
+        $blockData.Add($entry)
     }
 
     # ---------- 物品 ----------
@@ -175,16 +462,26 @@ try {
     $itemIds = @($itemIds | Sort-Object -Unique)
     $itemSet = New-Object 'System.Collections.Generic.HashSet[string]'
     $itemData = New-Object 'System.Collections.Generic.List[object]'
+    $itemIconCount = 0
     foreach ($id in $itemIds) {
         [void]$itemSet.Add($id)
+        # 方块物品（BlockItem）统一保留在“方块”类，避免跨类别重复
+        if ($blockSet.Contains($id)) { continue }
+
         $enName = Get-LocalizedName $en @("item.minecraft.$id", "block.minecraft.$id") (Get-PrettyId $id)
         $zhName = Get-LocalizedName $zh @("item.minecraft.$id", "block.minecraft.$id") $enName
-        $itemData.Add([ordered]@{
-            id    = $id
-            name  = $zhName
-            en    = $enName
-            block = $blockSet.Contains($id)
-        })
+        $entry = [ordered]@{
+            id   = $id
+            name = $zhName
+            en   = $enName
+        }
+        if ($groupMap.ContainsKey($id)) { $entry['group'] = $groupMap[$id] }
+        $icon = Resolve-McIcon $id $false
+        if ($icon) {
+            $entry['icon'] = $icon
+            $itemIconCount++
+        }
+        $itemData.Add($entry)
     }
 
     # ---------- 实体 ----------
@@ -253,6 +550,9 @@ try {
             egg  = $spawnEggSet.Contains($id)
         })
     }
+
+    # 生物也是实体类型，统一保留在“生物”类，避免与“实体”重复
+    $entityData = @($entityData | Where-Object { -not $mobIdSet.Contains($_.id) })
 
     # ---------- 状态效果 ----------
     $effectIdSet = New-Object 'System.Collections.Generic.HashSet[string]'
@@ -458,11 +758,29 @@ try {
         New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
     }
 
+    $blockGroupSet = @{}
+    foreach ($entry in $blockData) {
+        if ($entry.group) { $blockGroupSet[$entry.group] = $true }
+    }
+    $blockGroups = @($groupOrder | Where-Object { $blockGroupSet.ContainsKey($_) })
+    foreach ($group in $blockGroupSet.Keys) {
+        if ($blockGroups -notcontains $group) { $blockGroups += $group }
+    }
+
+    $itemGroupSet = @{}
+    foreach ($entry in $itemData) {
+        if ($entry.group) { $itemGroupSet[$entry.group] = $true }
+    }
+    $itemGroups = @($groupOrder | Where-Object { $itemGroupSet.ContainsKey($_) })
+    foreach ($group in $itemGroupSet.Keys) {
+        if ($itemGroups -notcontains $group) { $itemGroups += $group }
+    }
+
     $categories = @(
-        [ordered]@{ key = 'blocks';      title = '方块';     file = 'js/mcdata/blocks.js';      desc = '客户端 blockstates 中的全部方块';        count = $blockData.Count },
-        [ordered]@{ key = 'items';       title = '物品';     file = 'js/mcdata/items.js';       desc = '客户端物品定义中的全部物品';            count = $itemData.Count },
-        [ordered]@{ key = 'entities';    title = '实体';     file = 'js/mcdata/entities.js';    desc = '语言文件中的全部实体类型';              count = $entityData.Count },
-        [ordered]@{ key = 'mobs';        title = '生物';     file = 'js/mcdata/mobs.js';        desc = '生成蛋与实体类对应的生物';              count = $mobData.Count },
+        [ordered]@{ key = 'blocks';      title = '方块';     file = 'js/mcdata/blocks.js';      desc = '全部方块（方块物品保留在此类）';        count = $blockData.Count; withIcons = $true; groups = $blockGroups },
+        [ordered]@{ key = 'items';       title = '物品';     file = 'js/mcdata/items.js';       desc = '非方块物品（方块物品归入方块类）';      count = $itemData.Count; withIcons = $true; groups = $itemGroups },
+        [ordered]@{ key = 'entities';    title = '实体';     file = 'js/mcdata/entities.js';    desc = '非生物实体（生物归入生物类）';          count = $entityData.Count },
+        [ordered]@{ key = 'mobs';        title = '生物';     file = 'js/mcdata/mobs.js';        desc = '全部生物实体';                          count = $mobData.Count },
         [ordered]@{ key = 'potions';     title = '药水';     file = 'js/mcdata/potions.js';     desc = '普通、喷溅、滞留药水';                  count = $potionData.Count },
         [ordered]@{ key = 'enchantments'; title = '附魔书';  file = 'js/mcdata/enchantments.js'; desc = '数据包中的全部附魔';                   count = $enchantData.Count },
         [ordered]@{ key = 'effects';     title = '状态效果'; file = 'js/mcdata/effects.js';     desc = '全部状态效果';                          count = $effectData.Count },
@@ -479,18 +797,17 @@ try {
         [System.IO.File]::WriteAllText($path, $Content, $utf8)
     }
 
-    $dataSets = [ordered]@{
-        blocks       = $blockData.ToArray()
-        items        = $itemData.ToArray()
-        entities     = $entityData.ToArray()
-        mobs         = $mobData.ToArray()
-        potions      = $potionData.ToArray()
-        enchantments = $enchantData.ToArray()
-        effects      = $effectData.ToArray()
-        biomes       = $biomeData.ToArray()
-        paintings    = $paintingData.ToArray()
-        jukebox      = $songData.ToArray()
-    }
+    $dataSets = [ordered]@{}
+    $dataSets['blocks'] = $blockData.ToArray()
+    $dataSets['items'] = $itemData.ToArray()
+    $dataSets['entities'] = [object[]]$entityData
+    $dataSets['mobs'] = $mobData.ToArray()
+    $dataSets['potions'] = $potionData.ToArray()
+    $dataSets['enchantments'] = $enchantData.ToArray()
+    $dataSets['effects'] = $effectData.ToArray()
+    $dataSets['biomes'] = $biomeData.ToArray()
+    $dataSets['paintings'] = $paintingData.ToArray()
+    $dataSets['jukebox'] = $songData.ToArray()
 
     foreach ($key in $dataSets.Keys) {
         $json = ConvertTo-Json -InputObject $dataSets[$key] -Depth 6
@@ -510,6 +827,7 @@ try {
     foreach ($category in $categories) {
         Write-Host ('  {0,-8} {1,6}' -f $category.title, $category.count)
     }
+    Write-Host ("图标：方块 {0}/{1}，物品 {2}/{3}，去重文件 {4} 个（{5}）" -f $blockIconCount, $blockData.Count, $itemIconCount, $itemData.Count, $iconHashSeen.Count, $IconDir)
 }
 finally {
     $zip.Dispose()

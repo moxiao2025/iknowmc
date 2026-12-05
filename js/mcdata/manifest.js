@@ -5,28 +5,53 @@ window.MC_DATA.manifest = [
         "key":  "blocks",
         "title":  "方块",
         "file":  "js/mcdata/blocks.js",
-        "desc":  "客户端 blockstates 中的全部方块",
-        "count":  1288
+        "desc":  "全部方块（方块物品保留在此类）",
+        "count":  1288,
+        "withIcons":  true,
+        "groups":  [
+                       "建筑方块",
+                       "彩色方块",
+                       "自然方块",
+                       "功能方块",
+                       "红石方块",
+                       "食物与饮品",
+                       "原材料",
+                       "生成蛋",
+                       "管理员用品"
+                   ]
     },
     {
         "key":  "items",
         "title":  "物品",
         "file":  "js/mcdata/items.js",
-        "desc":  "客户端物品定义中的全部物品",
-        "count":  1658
+        "desc":  "非方块物品（方块物品归入方块类）",
+        "count":  527,
+        "withIcons":  true,
+        "groups":  [
+                       "彩色方块",
+                       "自然方块",
+                       "功能方块",
+                       "红石方块",
+                       "工具与实用物品",
+                       "战斗",
+                       "食物与饮品",
+                       "原材料",
+                       "生成蛋",
+                       "管理员用品"
+                   ]
     },
     {
         "key":  "entities",
         "title":  "实体",
         "file":  "js/mcdata/entities.js",
-        "desc":  "语言文件中的全部实体类型",
-        "count":  169
+        "desc":  "非生物实体（生物归入生物类）",
+        "count":  79
     },
     {
         "key":  "mobs",
         "title":  "生物",
         "file":  "js/mcdata/mobs.js",
-        "desc":  "生成蛋与实体类对应的生物",
+        "desc":  "全部生物实体",
         "count":  90
     },
     {

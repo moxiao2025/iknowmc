@@ -240,6 +240,40 @@
 
     .tabs::-webkit-scrollbar { display: none; }
 
+    .group-bar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 8px;
+    }
+
+    .group-bar[hidden] { display: none; }
+
+    .group-label {
+        flex: none;
+        font-size: 12px;
+        color: var(--text-dim);
+    }
+
+    .group-select {
+        height: 32px;
+        max-width: 100%;
+        padding: 0 10px;
+        font: inherit;
+        font-size: 12.5px;
+        color: var(--text);
+        background: var(--field);
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        outline: none;
+        transition: border-color 0.18s, box-shadow 0.18s;
+    }
+
+    .group-select:focus {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+
     .tab {
         flex: none;
         display: inline-flex;
@@ -256,6 +290,8 @@
         cursor: pointer;
         transition: color 0.18s, border-color 0.18s, background 0.18s;
     }
+
+    .tab[hidden] { display: none; }
 
     .tab:hover {
         color: var(--accent);
@@ -319,7 +355,47 @@
         border-radius: 12px;
         box-shadow: var(--shadow);
         content-visibility: auto;
-        contain-intrinsic-size: auto 92px;
+        contain-intrinsic-size: auto 104px;
+    }
+
+    .entry-head {
+        display: flex;
+        align-items: flex-start;
+        gap: 9px;
+    }
+
+    .entry-body { flex: 1; min-width: 0; }
+
+    .entry-icon {
+        flex: none;
+        width: 38px;
+        height: 38px;
+        display: grid;
+        place-items: center;
+        overflow: hidden;
+        background-color: var(--field);
+        background-image:
+            linear-gradient(45deg, rgba(127, 140, 155, 0.10) 25%, transparent 25%, transparent 75%, rgba(127, 140, 155, 0.10) 75%),
+            linear-gradient(45deg, rgba(127, 140, 155, 0.10) 25%, transparent 25%, transparent 75%, rgba(127, 140, 155, 0.10) 75%);
+        background-size: 10px 10px;
+        background-position: 0 0, 5px 5px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+    }
+
+    .entry-icon img {
+        width: 32px;
+        height: 32px;
+        object-fit: contain;
+        image-rendering: pixelated;
+        display: block;
+    }
+
+    .entry-icon.fallback {
+        font-size: 14px;
+        font-weight: 700;
+        color: var(--text-dim);
+        user-select: none;
     }
 
     .entry-name {
@@ -402,6 +478,12 @@
         white-space: nowrap;
     }
 
+    .tag.cat-tag {
+        color: var(--text);
+        background: rgba(127, 140, 155, 0.16);
+        font-weight: 600;
+    }
+
     .empty {
         padding: 42px 16px;
         text-align: center;
@@ -451,7 +533,7 @@
     </div>
 
     <header>
-        <p class="lead">数据全部提取自本地 Minecraft 客户端，按类别加载后可浏览与检索；点击中文名或注册名即可复制。</p>
+        <p class="lead">数据全部提取自本地 Minecraft 客户端。搜索会覆盖全部类别，分类标签在搜索时作为筛选；清空搜索恢复当前分类浏览。方块物品归入方块类、生物归入生物类，方块和物品还可按原版创造模式分组筛选。点击中文名或注册名即可复制。</p>
         <div class="stats">
             <span class="stat"><b id="statTotal">—</b>条数据</span>
             <span class="stat"><b id="statCats">—</b>个类别</span>
@@ -469,8 +551,12 @@
     <main class="main" id="main" hidden>
         <div class="toolbar">
             <input class="search" id="search" type="search" autocomplete="off" spellcheck="false"
-                placeholder="搜索中文名 / 英文名 / ID" aria-label="搜索当前类别">
+                placeholder="搜索全部类别：中文名 / 英文名 / ID" aria-label="搜索全部类别">
             <div class="tabs" id="tabs" role="tablist" aria-label="数据类别"></div>
+            <div class="group-bar" id="groupBar" hidden>
+                <label class="group-label" for="groupFilter">原版分组</label>
+                <select class="group-select" id="groupFilter" aria-label="按原版创造模式分组筛选"></select>
+            </div>
         </div>
 
         <p class="warn" id="warn" hidden></p>
@@ -486,6 +572,7 @@
 
     <p class="foot">
         数据来源：本地 26.3 客户端（jar + lang + 数据包）<br>
+        原版分组：CreativeModeTabs<br>
         重新生成数据：<code>scripts\extract-mc-data.ps1</code>
     </p>
 </div>
@@ -505,6 +592,8 @@
     var main = document.getElementById('main');
     var search = document.getElementById('search');
     var tabsEl = document.getElementById('tabs');
+    var groupBar = document.getElementById('groupBar');
+    var groupFilter = document.getElementById('groupFilter');
     var warn = document.getElementById('warn');
     var metaTitle = document.getElementById('metaTitle');
     var metaCount = document.getElementById('metaCount');
@@ -523,8 +612,17 @@
         return;
     }
 
-    var state = { key: manifest[0].key, query: '' };
+    var state = { browseKey: manifest[0].key, searchFilter: null, query: '', group: '' };
+
+    // 跨类别搜索去重优先级：方块 > 物品 > 生物 > 实体 > 其他类别
+    var SEARCH_PRIORITY = ['blocks', 'items', 'mobs', 'entities'];
+    manifest.forEach(function (cat) {
+        if (SEARCH_PRIORITY.indexOf(cat.key) === -1) SEARCH_PRIORITY.push(cat.key);
+    });
     var categoryMap = {};
+    var tabEntries = [];
+    var allTab = null;
+    var allTabCount = null;
 
     statTotal.textContent = manifest.reduce(function (sum, cat) {
         return sum + (Number(cat.count) || 0);
@@ -608,14 +706,19 @@
 
     function displayId(key, item) {
         if (key === 'potions') {
-            return item.effect ? ('potion.effect.' + item.effect) : ('item.minecraft.' + item.id);
+            if (!item.effect) return 'item.minecraft.' + item.id;
+            var potionPrefix = item.kind === 'splash' ? 'splash_potion'
+                : item.kind === 'lingering' ? 'lingering_potion' : 'potion';
+            return potionPrefix + '.effect.' + item.effect;
         }
         return 'minecraft:' + item.id;
     }
 
     function tagsFor(key, item) {
         var tags = [];
-        if (key === 'entities' || key === 'mobs') {
+        if (key === 'blocks' || key === 'items') {
+            if (item.group) tags.push(item.group);
+        } else if (key === 'entities' || key === 'mobs') {
             tags.push(item.egg ? '有生成蛋' : '无生成蛋');
         } else if (key === 'potions') {
             tags.push(item.kind_name + '药水');
@@ -632,9 +735,46 @@
         return tags;
     }
 
-    function makeEntry(cat, item) {
+    function makeIcon(cat, item) {
+        var box = document.createElement('span');
+        box.className = 'entry-icon';
+
+        function useFallback() {
+            box.classList.add('fallback');
+            box.textContent = Array.from(item.name || '?')[0] || '?';
+        }
+
+        if (item.icon) {
+            var img = document.createElement('img');
+            img.alt = '';
+            img.loading = 'lazy';
+            img.decoding = 'async';
+            img.src = item.icon;
+            img.addEventListener('error', function () {
+                img.remove();
+                useFallback();
+            });
+            box.appendChild(img);
+        } else {
+            useFallback();
+        }
+
+        return box;
+    }
+
+    function makeEntry(cat, item, showCategory) {
         var entry = document.createElement('article');
         entry.className = 'entry';
+
+        var head = document.createElement('div');
+        head.className = 'entry-head';
+
+        if (cat.withIcons) {
+            head.appendChild(makeIcon(cat, item));
+        }
+
+        var body = document.createElement('div');
+        body.className = 'entry-body';
 
         var name = document.createElement('div');
         name.className = 'entry-name copyable';
@@ -643,14 +783,14 @@
         name.addEventListener('click', function () {
             copyText(item.name, '中文译名');
         });
-        entry.appendChild(name);
+        body.appendChild(name);
 
         if (item.en && item.en !== item.name) {
             var en = document.createElement('div');
             en.className = 'entry-en';
             en.textContent = item.en;
             en.title = item.en;
-            entry.appendChild(en);
+            body.appendChild(en);
         }
 
         var idText = displayId(cat.key, item);
@@ -661,15 +801,22 @@
         id.addEventListener('click', function () {
             copyText(idText, '注册名');
         });
-        entry.appendChild(id);
+        body.appendChild(id);
+
+        head.appendChild(body);
+        entry.appendChild(head);
 
         var tags = tagsFor(cat.key, item);
+        if (showCategory) {
+            tags.unshift(cat.title);
+        }
         if (tags.length) {
             var tagsEl = document.createElement('div');
             tagsEl.className = 'tags';
-            tags.forEach(function (text) {
+            tags.forEach(function (text, index) {
                 var tag = document.createElement('span');
                 tag.className = 'tag';
+                if (showCategory && index === 0) tag.className += ' cat-tag';
                 tag.textContent = text;
                 tagsEl.appendChild(tag);
             });
@@ -679,54 +826,180 @@
         return entry;
     }
 
-    function renderList() {
-        var cat = categoryMap[state.key];
-        var items = cat.items;
-        var query = state.query.trim().toLowerCase();
-        var filtered = items;
+    function updateTabs(matchCounts, totalMatches, isSearching) {
+        tabEntries.forEach(function (tab) {
+            tab.countEl.textContent = isSearching ? (matchCounts[tab.key] || 0) : tab.cat.count;
+            var active = tab.key === (isSearching ? state.searchFilter : state.browseKey);
+            tab.el.classList.toggle('active', active);
+            tab.el.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
 
-        if (query) {
-            filtered = items.filter(function (item) {
-                return item._search.indexOf(query) !== -1;
-            });
+        allTab.hidden = !isSearching;
+        allTabCount.textContent = isSearching ? totalMatches : 0;
+        var allActive = isSearching && !state.searchFilter;
+        allTab.classList.toggle('active', allActive);
+        allTab.setAttribute('aria-selected', allActive ? 'true' : 'false');
+    }
+
+    function updateGroupFilter(cat, isSearching) {
+        var groups = cat && Array.isArray(cat.groups) ? cat.groups : [];
+
+        if (isSearching || !groups.length) {
+            groupBar.hidden = true;
+            return;
         }
 
-        metaTitle.textContent = cat.title;
-        metaCount.textContent = query
-            ? '匹配 ' + filtered.length + ' / ' + items.length + ' 条'
-            : items.length + ' 条';
+        if (state.group && groups.indexOf(state.group) === -1) {
+            state.group = '';
+        }
 
-        var fragment = document.createDocumentFragment();
-        filtered.forEach(function (item) {
-            fragment.appendChild(makeEntry(cat, item));
+        groupBar.hidden = false;
+        if (groupFilter.getAttribute('data-cat') !== cat.key) {
+            groupFilter.textContent = '';
+            var all = document.createElement('option');
+            all.value = '';
+            all.textContent = '全部原版分组';
+            groupFilter.appendChild(all);
+            groups.forEach(function (group) {
+                var option = document.createElement('option');
+                option.value = group;
+                option.textContent = group;
+                groupFilter.appendChild(option);
+            });
+            groupFilter.setAttribute('data-cat', cat.key);
+        }
+        groupFilter.value = state.group;
+    }
+
+    function collectSearchMatches(query) {
+        var seen = Object.create(null);
+        var byCat = {};
+        var counts = {};
+        var total = 0;
+
+        SEARCH_PRIORITY.forEach(function (key) {
+            var cat = categoryMap[key];
+            if (!cat) return;
+
+            var matches = [];
+            cat.items.forEach(function (item) {
+                if (item._search.indexOf(query) === -1) return;
+
+                var id = displayId(cat.key, item);
+                if (seen[id]) return;
+                seen[id] = true;
+                matches.push(item);
+            });
+
+            byCat[key] = matches;
+            counts[key] = matches.length;
+            total += matches.length;
         });
+
+        return { byCat: byCat, counts: counts, total: total };
+    }
+
+    function renderList() {
+        var query = state.query.trim().toLowerCase();
+        var fragment = document.createDocumentFragment();
+        var resultCount = 0;
+
+        if (query) {
+            updateGroupFilter(null, true);
+            var result = collectSearchMatches(query);
+
+            if (state.searchFilter) {
+                var filterCat = categoryMap[state.searchFilter];
+                var filtered = result.byCat[state.searchFilter] || [];
+                filtered.forEach(function (item) {
+                    fragment.appendChild(makeEntry(filterCat, item, true));
+                });
+                resultCount = filtered.length;
+            } else {
+                SEARCH_PRIORITY.forEach(function (key) {
+                    (result.byCat[key] || []).forEach(function (item) {
+                        fragment.appendChild(makeEntry(categoryMap[key], item, true));
+                    });
+                });
+                resultCount = result.total;
+            }
+
+            updateTabs(result.counts, result.total, true);
+            metaTitle.textContent = '搜索结果';
+            metaCount.textContent = '找到 ' + resultCount + ' 条 · ' +
+                (state.searchFilter ? categoryMap[state.searchFilter].title : '全部类别');
+        } else {
+            var cat = categoryMap[state.browseKey];
+            updateGroupFilter(cat, false);
+            var items = state.group ? cat.items.filter(function (item) {
+                return item.group === state.group;
+            }) : cat.items;
+            items.forEach(function (item) {
+                fragment.appendChild(makeEntry(cat, item, false));
+            });
+            resultCount = items.length;
+            updateTabs(null, 0, false);
+            metaTitle.textContent = cat.title;
+            metaCount.textContent = resultCount + ' 条' + (state.group ? ' · ' + state.group : '');
+        }
+
         listEl.textContent = '';
         listEl.appendChild(fragment);
 
-        emptyEl.hidden = filtered.length > 0;
-        listEl.hidden = filtered.length === 0;
+        emptyEl.hidden = resultCount > 0;
+        listEl.hidden = resultCount === 0;
     }
 
     function selectCategory(key) {
-        if (!categoryMap[key]) return;
-        state.key = key;
-        state.query = '';
-        search.value = '';
+        var isSearching = state.query.trim() !== '';
 
-        var buttons = tabsEl.querySelectorAll('.tab');
-        for (var i = 0; i < buttons.length; i++) {
-            var active = buttons[i].getAttribute('data-key') === key;
-            buttons[i].classList.toggle('active', active);
-            buttons[i].setAttribute('aria-selected', active ? 'true' : 'false');
+        if (key === '__all') {
+            if (!isSearching) return;
+            state.searchFilter = null;
+        } else if (!categoryMap[key]) {
+            return;
+        } else if (isSearching) {
+            // 搜索时分类标签作为筛选条件；清空搜索后回到该分类浏览
+            state.searchFilter = key;
+            state.browseKey = key;
+        } else {
+            if (state.browseKey !== key) state.group = '';
+            state.browseKey = key;
+            state.searchFilter = null;
         }
 
-        try { history.replaceState(null, '', '#' + key); } catch (e) { /* file:// 下可能不支持 */ }
+        if (key !== '__all') {
+            try { history.replaceState(null, '', '#' + key); } catch (e) { /* file:// 下可能不支持 */ }
+        }
 
         renderList();
         window.scrollTo(0, 0);
     }
 
     function buildTabs() {
+        allTab = document.createElement('button');
+        allTab.type = 'button';
+        allTab.className = 'tab';
+        allTab.hidden = true;
+        allTab.setAttribute('data-key', '__all');
+        allTab.setAttribute('role', 'tab');
+        allTab.setAttribute('aria-selected', 'false');
+        allTab.title = '在全部类别中搜索';
+
+        var allLabel = document.createElement('span');
+        allLabel.textContent = '全部';
+        allTab.appendChild(allLabel);
+
+        allTabCount = document.createElement('span');
+        allTabCount.className = 'tab-count';
+        allTabCount.textContent = '0';
+        allTab.appendChild(allTabCount);
+
+        allTab.addEventListener('click', function () {
+            selectCategory('__all');
+        });
+        tabsEl.appendChild(allTab);
+
         manifest.forEach(function (cat) {
             var tab = document.createElement('button');
             tab.type = 'button';
@@ -750,6 +1023,7 @@
             });
 
             tabsEl.appendChild(tab);
+            tabEntries.push({ key: cat.key, el: tab, countEl: count, cat: cat });
         });
     }
 
@@ -800,9 +1074,23 @@
     search.addEventListener('input', function () {
         clearTimeout(searchTimer);
         searchTimer = setTimeout(function () {
-            state.query = search.value;
+            var nextQuery = search.value;
+            var wasSearching = state.query.trim() !== '';
+            state.query = nextQuery;
+
+            if (nextQuery.trim() === '' || !wasSearching) {
+                state.searchFilter = null;
+            }
+
             renderList();
+            window.scrollTo(0, 0);
         }, 100);
+    });
+
+    groupFilter.addEventListener('change', function () {
+        state.group = groupFilter.value;
+        renderList();
+        window.scrollTo(0, 0);
     });
 
     loadAll();
