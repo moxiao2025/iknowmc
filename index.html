@@ -25,6 +25,7 @@ const APPS = [
   { name: "地图画坐标",   url: "mappaint.html",      icon: "",                group: "MC", desc: "地图画顶点坐标计算" },
   { name: "坐标转换",     url: "coords.html",        icon: "",                group: "MC", desc: "主世界与地狱坐标双向换算" },
   { name: "旗帜生成",     url: "banner.html",        icon: "",                group: "MC", desc: "用原版掩码逐层叠加预览旗帜与盾牌" },
+  { name: "MC 数据查询",  url: "mcdata.html",        icon: "",                group: "MC", desc: "本地客户端方块、物品、实体等数据检索" },
 ];
 </script>
 
@@ -147,18 +148,18 @@ const APPS = [
   .grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 14px;
+    gap: 7px;
   }
 
   @media (min-width: 640px) {
-    .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
     header { padding-bottom: 28px; }
     h1 { font-size: 26px; }
     .group-title { font-size: 16px; }
   }
 
   @media (min-width: 1000px) {
-    .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; }
+    .grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
     body { padding-top: 48px; }
   }
 
@@ -196,8 +197,8 @@ const APPS = [
   .icon {
     position: relative;
     flex: none;
-    width: 64px;
-    height: 64px;
+    width: 48px;
+    height: 48px;
     border-radius: 16px;
     overflow: hidden;
     display: grid;
