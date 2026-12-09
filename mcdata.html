@@ -1017,9 +1017,93 @@
         selectCategory(initial);
     }
 
+    /* ---------- 本地数据缓存 ---------- */
+    // 数据版本：数据文件更新后同步修改此值，版本不一致时页面会自动清除旧缓存并重新加载
+    var DATA_VERSION = '2026-12-09.1';
+    var CACHE_PREFIX = 'mcdata.data.';
+    var CACHE_KEY = CACHE_PREFIX + DATA_VERSION;
+
+    function getCachedData() {
+        try {
+            var raw = localStorage.getItem(CACHE_KEY);
+            if (!raw) return null;
+            var parsed = JSON.parse(raw);
+            if (!parsed || parsed.version !== DATA_VERSION || !parsed.data) return null;
+            for (var i = 0; i < manifest.length; i++) {
+                var cat = manifest[i];
+                var data = parsed.data[cat.key];
+                if (!Array.isArray(data)) return null;
+                if (Number(cat.count) > 0 && data.length === 0) return null;
+            }
+            return parsed.data;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function hasStaleCache() {
+        try {
+            for (var i = 0; i < localStorage.length; i++) {
+                var key = localStorage.key(i);
+                if (key && key.indexOf(CACHE_PREFIX) === 0 && key !== CACHE_KEY) return true;
+            }
+        } catch (e) { /* localStorage 不可用时视为无缓存 */ }
+        return false;
+    }
+
+    function clearStaleCaches() {
+        try {
+            for (var i = localStorage.length - 1; i >= 0; i--) {
+                var key = localStorage.key(i);
+                if (key && key.indexOf(CACHE_PREFIX) === 0 && key !== CACHE_KEY) {
+                    localStorage.removeItem(key);
+                }
+            }
+        } catch (e) { /* 忽略清理失败 */ }
+    }
+
+    function saveCache(dataMap) {
+        try {
+            localStorage.setItem(CACHE_KEY, JSON.stringify({
+                version: DATA_VERSION,
+                savedAt: Date.now(),
+                data: dataMap
+            }));
+        } catch (e) {
+            // 隐私模式或空间不足：放弃缓存，不影响页面正常使用
+            try { localStorage.removeItem(CACHE_KEY); } catch (e2) { }
+        }
+    }
+
     async function loadAll() {
         var failed = [];
+        var cached = getCachedData();
 
+        if (cached) {
+            loadNote.textContent = '缓存命中：数据版本 ' + DATA_VERSION + '，共 ' + manifest.length + ' 个类别';
+            loadText.textContent = '已从本地缓存加载';
+            barFill.style.width = '100%';
+            manifest.forEach(function (cat) {
+                var data = cached[cat.key];
+                cat.items = data;
+                data.forEach(function (item) {
+                    item._search = buildSearchText(item);
+                });
+                categoryMap[cat.key] = cat;
+            });
+            buildTabs();
+            finish(failed);
+            return;
+        }
+
+        if (hasStaleCache()) {
+            clearStaleCaches();
+            loadNote.textContent = '数据版本已更新（当前 ' + DATA_VERSION + '），正在重新加载';
+        } else {
+            loadNote.textContent = '首次加载：正在读取本地数据文件，完成后会缓存到浏览器';
+        }
+
+        var dataMap = {};
         for (var i = 0; i < manifest.length; i++) {
             var cat = manifest[i];
             setProgress(i, manifest.length, cat.title);
@@ -1032,6 +1116,7 @@
                 data.forEach(function (item) {
                     item._search = buildSearchText(item);
                 });
+                dataMap[cat.key] = data;
             } else {
                 cat.items = [];
                 failed.push(cat.title);
@@ -1041,6 +1126,7 @@
         }
 
         setProgress(manifest.length, manifest.length, '完成');
+        if (!failed.length) saveCache(dataMap);
         buildTabs();
         finish(failed);
     }
