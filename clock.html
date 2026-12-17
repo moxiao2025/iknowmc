@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<meta name="theme-color" content="#0c1017" />
+<title>翻页时钟</title>
+<style>
+  :root {
+    --card-h: clamp(84px, min(44vh, 18.5vw), 380px);
+    --card-w: calc(var(--card-h) / 1.5);
+    --font: calc(var(--card-h) * 0.72);
+    --radius: calc(var(--card-h) * 0.075);
+    --gap: clamp(8px, 1.3vw, 22px);
+    --flip-half: 280ms;
+    --ink: #eef2f8;
+    --ink-dim: #ccd4e0;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body { height: 100%; }
+
+  body {
+    margin: 0;
+    min-height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(120% 90% at 50% 10%, #1c2431 0%, #0c1017 58%, #06090d 100%);
+    color: var(--ink);
+    font-family: "Helvetica Neue", Helvetica, Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .app {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: clamp(14px, 2.4vh, 28px);
+    padding: clamp(16px, 3vh, 40px) clamp(10px, 3vw, 32px);
+    width: 100%;
+  }
+
+  .status {
+    display: flex;
+    align-items: center;
+    gap: .6em;
+    font-size: clamp(13px, 1.4vw, 18px);
+    letter-spacing: .08em;
+    color: var(--ink-dim);
+    opacity: .8;
+    min-height: 1.4em;
+  }
+
+  .clock {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--gap);
+    row-gap: calc(var(--gap) * 1.3);
+    width: 100%;
+  }
+
+  .group { display: flex; gap: calc(var(--gap) * .55); }
+
+  .card {
+    position: relative;
+    width: var(--card-w);
+    height: var(--card-h);
+    border-radius: var(--radius);
+    background: #0f1217;
+    box-shadow:
+      0 0 0 1px rgba(255, 255, 255, .05) inset,
+      0 16px 34px rgba(0, 0, 0, .5),
+      0 2px 4px rgba(0, 0, 0, .45);
+    perspective: calc(var(--card-h) * 1.8);
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  /* 卡片中缝的合页线 */
+  .card::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 50%;
+    height: max(1px, calc(var(--card-h) * .008));
+    transform: translateY(-50%);
+    background: rgba(0, 0, 0, .66);
+    z-index: 6;
+    pointer-events: none;
+  }
+
+  .face {
+    position: absolute;
+    left: 0;
+    width: 100%;
+    height: 50%;
+    overflow: hidden;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+  }
+
+  .face.top {
+    top: 0;
+    border-radius: var(--radius) var(--radius) 0 0;
+    background: linear-gradient(180deg, #2d323b, #23272f);
+  }
+
+  .face.bottom {
+    bottom: 0;
+    border-radius: 0 0 var(--radius) var(--radius);
+    background: linear-gradient(180deg, #1e222a, #15181e);
+  }
+
+  /* 数字高度为半张卡片的两倍，上/下半各裁切出一半 */
+  .digit {
+    position: absolute;
+    left: 0;
+    width: 100%;
+    height: 200%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: var(--font);
+    font-weight: 700;
+    line-height: 1;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, .5);
+  }
+
+  .face.top .digit { top: 0; }
+  .face.bottom .digit { bottom: 0; color: var(--ink-dim); }
+
+  .flap {
+    z-index: 4;
+    visibility: hidden;
+    will-change: transform;
+  }
+
+  .flap-top { transform-origin: 50% 100%; transform: rotateX(0deg); }
+  .flap-bottom { transform-origin: 50% 0; transform: rotateX(90deg); }
+
+  .card.flipping .flap-top {
+    animation: flipTop var(--flip-half) cubic-bezier(.42, 0, .58, 1) both;
+  }
+
+  .card.flipping .flap-bottom {
+    animation: flipBottom var(--flip-half) cubic-bezier(.42, 0, .58, 1) var(--flip-half) both;
+  }
+
+  @keyframes flipTop {
+    from { transform: rotateX(0deg); filter: brightness(1); }
+    to { transform: rotateX(-90deg); filter: brightness(.55); }
+  }
+
+  @keyframes flipBottom {
+    from { transform: rotateX(90deg); filter: brightness(.55); }
+    to { transform: rotateX(0deg); filter: brightness(1); }
+  }
+
+  .colon {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: calc(var(--card-h) * .17);
+    height: var(--card-h);
+  }
+
+  .colon i {
+    display: block;
+    width: calc(var(--card-h) * .085);
+    height: calc(var(--card-h) * .085);
+    border-radius: 50%;
+    background: #dfe6f0;
+    box-shadow: 0 0 14px rgba(160, 200, 255, .35);
+    animation: colonPulse 1s ease-in-out infinite;
+  }
+
+  @keyframes colonPulse {
+    0%, 100% { opacity: .95; }
+    50% { opacity: .5; }
+  }
+
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px;
+    opacity: .55;
+    transition: opacity .25s ease;
+  }
+
+  .controls:hover,
+  .controls:focus-within { opacity: 1; }
+
+  .controls button {
+    appearance: none;
+    -webkit-appearance: none;
+    border: 1px solid rgba(255, 255, 255, .14);
+    background: rgba(255, 255, 255, .05);
+    color: var(--ink-dim);
+    font: inherit;
+    font-size: clamp(12px, 1.1vw, 14px);
+    letter-spacing: .04em;
+    padding: .5em 1em;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background .2s ease, border-color .2s ease, color .2s ease, transform .1s ease;
+  }
+
+  .controls button:hover {
+    background: rgba(255, 255, 255, .12);
+    color: var(--ink);
+    border-color: rgba(255, 255, 255, .28);
+  }
+
+  .controls button:active { transform: translateY(1px); }
+
+  .controls button:focus-visible {
+    outline: 2px solid #7fb2ff;
+    outline-offset: 2px;
+  }
+
+  @media (max-width: 520px) {
+    .colon { gap: calc(var(--card-h) * .14); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .colon i { animation: none; }
+    .card.flipping .flap-top,
+    .card.flipping .flap-bottom {
+      animation-duration: .01ms;
+      animation-delay: 0s;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="status">
+    <span id="date">—</span>
+    <span id="period" hidden></span>
+  </div>
+
+  <main class="clock" id="clock" aria-label="翻页时钟"></main>
+
+  <div class="controls">
+    <button type="button" id="btn-format" title="切换 12 / 24 小时制">切换 12 小时制</button>
+    <button type="button" id="btn-seconds" title="显示或隐藏秒">隐藏秒</button>
+    <button type="button" id="btn-fullscreen" title="进入或退出全屏">全屏</button>
+  </div>
+</div>
+<script>
+(function () {
+  'use strict';
+
+  var STORAGE_KEY = 'flip-clock:settings';
+  var FLIP_HALF = 280; // 与 CSS 中 --flip-half 保持一致（单位 ms）
+  var reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  var clockEl = document.getElementById('clock');
+  var dateEl = document.getElementById('date');
+  var periodEl = document.getElementById('period');
+  var btnFormat = document.getElementById('btn-format');
+  var btnSeconds = document.getElementById('btn-seconds');
+  var btnFullscreen = document.getElementById('btn-fullscreen');
+
+  var settings = loadSettings();
+  var cards = {};
+  var timerId = 0;
+
+  function loadSettings() {
+    var fallback = { format24: true, showSeconds: true };
+    try {
+      var raw = window.localStorage.getItem(STORAGE_KEY);
+      if (!raw) return fallback;
+      var saved = JSON.parse(raw);
+      return {
+        format24: typeof saved.format24 === 'boolean' ? saved.format24 : true,
+        showSeconds: typeof saved.showSeconds === 'boolean' ? saved.showSeconds : true
+      };
+    } catch (err) {
+      return fallback;
+    }
+  }
+
+  function saveSettings() {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    } catch (err) {
+      // 隐私模式等场景下写入失败时忽略
+    }
+  }
+
+  function pad(n) {
+    return n < 10 ? '0' + n : String(n);
+  }
+
+  /* ---------- 构建时钟 ---------- */
+
+  function createCard() {
+    var card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML =
+      '<div class="face top"><span class="digit"></span></div>' +
+      '<div class="face bottom"><span class="digit"></span></div>' +
+      '<div class="face top flap flap-top"><span class="digit"></span></div>' +
+      '<div class="face bottom flap flap-bottom"><span class="digit"></span></div>';
+
+    card._value = null;
+    card._flipping = false;
+    card._timer = 0;
+    card._els = {
+      top: card.querySelector('.face.top:not(.flap) .digit'),
+      bottom: card.querySelector('.face.bottom:not(.flap) .digit'),
+      flapTop: card.querySelector('.flap-top'),
+      flapTopDigit: card.querySelector('.flap-top .digit'),
+      flapBottom: card.querySelector('.flap-bottom'),
+      flapBottomDigit: card.querySelector('.flap-bottom .digit')
+    };
+    return card;
+  }
+
+  function createColon() {
+    var colon = document.createElement('div');
+    colon.className = 'colon';
+    colon.innerHTML = '<i></i><i></i>';
+    return colon;
+  }
+
+  function buildGroup(unit) {
+    var group = document.createElement('div');
+    group.className = 'group';
+    var first = createCard();
+    var second = createCard();
+    group.appendChild(first);
+    group.appendChild(second);
+    cards[unit] = [first, second];
+    return group;
+  }
+
+  function buildClock() {
+    clockEl.innerHTML = '';
+    cards = {};
+    clockEl.appendChild(buildGroup('hours'));
+    clockEl.appendChild(createColon());
+    clockEl.appendChild(buildGroup('minutes'));
+    if (settings.showSeconds) {
+      clockEl.appendChild(createColon());
+      clockEl.appendChild(buildGroup('seconds'));
+    }
+  }
+
+  /* ---------- 翻页逻辑 ---------- */
+
+  // 结束当前卡片的翻页动画，让上下两半都显示 card._value
+  function finalizeCard(card) {
+    if (!card._flipping) return;
+    card._flipping = false;
+    window.clearTimeout(card._timer);
+    card._timer = 0;
+    card.classList.remove('flipping');
+    card._els.top.textContent = card._value;
+    card._els.bottom.textContent = card._value;
+    card._els.flapTop.style.visibility = 'hidden';
+    card._els.flapBottom.style.visibility = 'hidden';
+  }
+
+  function setCard(card, value, animate) {
+    if (card._value === value) return;
+    var prev = card._value;
+
+    // 上一次翻页还没播完就直接收尾，保证状态一致
+    if (card._flipping) finalizeCard(card);
+
+    card._value = value;
+
+    if (!animate || reduceMotion || prev === null) {
+      card._els.top.textContent = value;
+      card._els.bottom.textContent = value;
+      return;
+    }
+
+    // 静止的下半先显示旧值，上半显示新值；
+    // 翻页上半（旧值）向下翻走，翻页下半（新值）落下盖住旧的下半
+    card._els.top.textContent = value;
+    card._els.bottom.textContent = prev;
+    card._els.flapTopDigit.textContent = prev;
+    card._els.flapBottomDigit.textContent = value;
+    card._els.flapTop.style.visibility = 'visible';
+    card._els.flapBottom.style.visibility = 'visible';
+
+    card.classList.remove('flipping');
+    void card.offsetWidth; // 强制回流，让动画可以重新播放
+    card.classList.add('flipping');
+    card._flipping = true;
+
+    card._timer = window.setTimeout(function () {
+      finalizeCard(card);
+    }, FLIP_HALF * 2 + 40);
+  }
+
+  function updateGroup(unit, text, animate) {
+    var pair = cards[unit];
+    if (!pair) return;
+    setCard(pair[0], text.charAt(0), animate);
+    setCard(pair[1], text.charAt(1), animate);
+  }
+
+  /* ---------- 渲染与计时 ---------- */
+
+  function formatDate(d) {
+    var week = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+    return d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + week[d.getDay()];
+  }
+
+  function render(animate) {
+    var now = new Date();
+    var h = now.getHours();
+    var period = '';
+
+    if (!settings.format24) {
+      period = h < 12 ? '上午' : '下午';
+      h = h % 12;
+      if (h === 0) h = 12;
+    }
+
+    updateGroup('hours', pad(h), animate);
+    updateGroup('minutes', pad(now.getMinutes()), animate);
+    if (cards.seconds) updateGroup('seconds', pad(now.getSeconds()), animate);
+
+    dateEl.textContent = formatDate(now);
+    if (settings.format24) {
+      periodEl.hidden = true;
+    } else {
+      periodEl.hidden = false;
+      periodEl.textContent = '· ' + period;
+    }
+  }
+
+  function tick() {
+    render(true);
+    schedule();
+  }
+
+  // 对齐到整秒触发，避免累积漂移
+  function schedule() {
+    window.clearTimeout(timerId);
+    var now = new Date();
+    timerId = window.setTimeout(tick, 1000 - now.getMilliseconds() + 4);
+  }
+
+  /* ---------- 控件 ---------- */
+
+  function isFullscreen() {
+    return !!(document.fullscreenElement || document.webkitFullscreenElement);
+  }
+
+  function syncButtons() {
+    btnFormat.textContent = settings.format24 ? '切换 12 小时制' : '切换 24 小时制';
+    btnSeconds.textContent = settings.showSeconds ? '隐藏秒' : '显示秒';
+    btnFullscreen.textContent = isFullscreen() ? '退出全屏' : '全屏';
+  }
+
+  btnFormat.addEventListener('click', function () {
+    settings.format24 = !settings.format24;
+    saveSettings();
+    syncButtons();
+    render(false);
+  });
+
+  btnSeconds.addEventListener('click', function () {
+    settings.showSeconds = !settings.showSeconds;
+    saveSettings();
+    buildClock();
+    syncButtons();
+    render(false);
+  });
+
+  btnFullscreen.addEventListener('click', function () {
+    var root = document.documentElement;
+    if (isFullscreen()) {
+      var exitFn = document.exitFullscreen || document.webkitExitFullscreen;
+      if (exitFn) exitFn.call(document);
+    } else {
+      var reqFn = root.requestFullscreen || root.webkitRequestFullscreen;
+      if (reqFn) {
+        var result = reqFn.call(root);
+        if (result && typeof result.catch === 'function') result.catch(function () {});
+      }
+    }
+  });
+
+  document.addEventListener('fullscreenchange', syncButtons);
+  document.addEventListener('webkitfullscreenchange', syncButtons);
+
+  // 从后台切回时同步时间（不播放迟到的一连串翻页）
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) return;
+    Object.keys(cards).forEach(function (unit) {
+      cards[unit].forEach(function (card) { finalizeCard(card); });
+    });
+    render(false);
+    schedule();
+  });
+
+  /* ---------- 启动 ---------- */
+
+  buildClock();
+  syncButtons();
+  render(false);
+  schedule();
+})();
+</script>
+</body>
+</html>
